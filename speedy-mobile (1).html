@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Speedy 📷</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+:root{--bg:#0a0a0f;--acc:#6c63ff;--green:#10b981;--txt:#e8e8f0;--txt2:#9898b8;--txt3:#5a5a7a;--border:#2a2a3d}
+body{background:var(--bg);color:var(--txt);font-family:'Segoe UI',system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column;align-items:center;padding:16px 16px 32px;gap:12px}
+h1{font-size:22px;font-weight:800;color:#f7e435;letter-spacing:.06em;margin-top:8px}
+.sub{font-size:12px;color:var(--txt3);text-align:center}
+#cam{width:100%;max-width:420px;border-radius:16px;display:block;background:#111;aspect-ratio:4/3;object-fit:cover}
+#preview{width:100%;max-width:420px;border-radius:16px;display:none;aspect-ratio:4/3;object-fit:cover}
+canvas{display:none}
+.btn{width:100%;max-width:420px;padding:15px;border:none;border-radius:12px;font-size:15px;font-weight:700;cursor:pointer;transition:.15s;letter-spacing:.02em}
+.btn:active{transform:scale(.97);opacity:.85}
+#btnPhoto{background:var(--acc);color:#fff;font-size:17px}
+#btnFlip{background:#1c1c28;color:var(--txt2);font-size:13px;border:1px solid var(--border)}
+#btnSend{background:var(--green);color:#fff;display:none;font-size:17px}
+#btnRetry{background:#1c1c28;color:var(--txt2);display:none;border:1px solid var(--border)}
+#status{font-size:13px;text-align:center;min-height:22px;color:var(--txt2);padding:4px 0}
+#status.ok{color:var(--green);font-weight:700}
+#status.err{color:#ef4444}
+#channelInfo{font-size:10px;color:var(--txt3);text-align:center;word-break:break-all;padding:6px 12px;background:#111118;border-radius:8px;border:1px solid var(--border);max-width:420px;width:100%}
+.progress-bar{width:100%;max-width:420px;height:6px;background:#1c1c28;border-radius:3px;overflow:hidden;display:none}
+.progress-fill{height:100%;background:var(--green);border-radius:3px;transition:width .3s;width:0%}
+</style>
+</head>
+<body>
+<h1>📷 Speedy</h1>
+<p class="sub">Appareil photo pour tes cours</p>
+
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="cv"></canvas>
+<img id="preview" alt="Aperçu">
+
+<div class="progress-bar" id="progressBar"><div class="progress-fill" id="progressFill"></div></div>
+
+<button class="btn" id="btnPhoto">📸 PRENDRE UNE PHOTO</button>
+<button class="btn" id="btnFlip">🔄 Changer caméra</button>
+<button class="btn" id="btnSend">✅ ENVOYER LA PHOTO</button>
+<button class="btn" id="btnRetry">↩ Reprendre</button>
+<div id="status">Prêt à prendre une photo</div>
+<div id="channelInfo">Chargement...</div>
+
+<script>
+var stream, facing = "environment", dataUrl, sending = false;
+
+var params = new URLSearchParams(location.search);
+var CHANNEL = params.get("ch");
+
+if (!CHANNEL) {
+  document.getElementById("channelInfo").textContent = "❌ Scanne le QR code depuis Speedy.";
+  document.getElementById("btnPhoto").disabled = true;
+} else {
+  document.getElementById("channelInfo").textContent = "Canal: speedy-" + CHANNEL;
+  startCam();
+}
+
+function startCam() {
+  if (stream) stream.getTracks().forEach(function(t){ t.stop(); });
+  navigator.mediaDevices.getUserMedia({
+    video:{facingMode:facing, width:{ideal:800}, height:{ideal:600}},
+    audio:false
+  }).then(function(s) {
+    stream = s;
+    document.getElementById("cam").srcObject = s;
+  }).catch(function(e) {
+    setStatus("Erreur caméra : " + e.message, "err");
+  });
+}
+
+document.getElementById("btnPhoto").onclick = function() {
+  var v = document.getElementById("cam");
+  var cv = document.getElementById("cv");
+
+  var maxW = 800, maxH = 600;
+  var w = v.videoWidth || 640, h = v.videoHeight || 480;
+  if (w > maxW) { h = Math.round(h * maxW / w); w = maxW; }
+  if (h > maxH) { w = Math.round(w * maxH / h); h = maxH; }
+
+  cv.width = w; cv.height = h;
+  cv.getContext("2d").drawImage(v, 0, 0, w, h);
+
+  // Cible < 40KB base64
+  var q = 0.7;
+  dataUrl = cv.toDataURL("image/jpeg", q);
+  while (dataUrl.length > 50000 && q > 0.1) {
+    q = Math.round((q - 0.1) * 10) / 10;
+    dataUrl = cv.toDataURL("image/jpeg", q);
+  }
+
+  document.getElementById("preview").src = dataUrl;
+  document.getElementById("cam").style.display = "none";
+  document.getElementById("preview").style.display = "block";
+  document.getElementById("btnPhoto").style.display = "none";
+  document.getElementById("btnFlip").style.display = "none";
+  document.getElementById("btnSend").style.display = "block";
+  document.getElementById("btnRetry").style.display = "block";
+  setStatus("Photo prête — " + Math.round(dataUrl.length / 1024) + " KB");
+};
+
+document.getElementById("btnFlip").onclick = function() {
+  facing = facing === "environment" ? "user" : "environment";
+  startCam();
+};
+
+document.getElementById("btnRetry").onclick = function() {
+  if (sending) return;
+  showCam();
+  setStatus("Prêt à prendre une photo");
+};
+
+document.getElementById("btnSend").onclick = function() {
+  if (!dataUrl || !CHANNEL || sending) return;
+  sending = true;
+
+  var ntfyChannel = "speedy-" + CHANNEL;
+  var CHUNK_SIZE = 1500;
+  var chunks = [];
+  for (var i = 0; i < dataUrl.length; i += CHUNK_SIZE) {
+    chunks.push(dataUrl.slice(i, i + CHUNK_SIZE));
+  }
+  var total = chunks.length;
+  var ts = Date.now();
+  var sent = 0;
+
+  document.getElementById("btnSend").disabled = true;
+  document.getElementById("btnRetry").disabled = true;
+  document.getElementById("progressBar").style.display = "block";
+  setStatus("Envoi 0/" + total + "...");
+
+  function sendNext() {
+    if (sent >= total) {
+      var doneMsg = JSON.stringify({speedy:1, ts:ts, done:1, n:total});
+      fetch("https://ntfy.sh/" + ntfyChannel, {
+        method:"POST",
+        headers:{"Content-Type":"text/plain; charset=utf-8"},
+        body: doneMsg
+      }).finally(function() {
+        setStatus("✅ Photo envoyée !", "ok");
+        document.getElementById("progressBar").style.display = "none";
+        sending = false;
+        setTimeout(function(){
+          showCam();
+          setStatus("Prêt pour une autre photo");
+        }, 2000);
+      });
+      return;
+    }
+
+    var payload = JSON.stringify({speedy:1, ts:ts, i:sent, n:total, d:chunks[sent]});
+    fetch("https://ntfy.sh/" + ntfyChannel, {
+      method:"POST",
+      headers:{"Content-Type":"text/plain; charset=utf-8"},
+      body: payload
+    }).then(function(r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      sent++;
+      document.getElementById("progressFill").style.width = Math.round(sent/total*100) + "%";
+      setStatus("Envoi " + sent + "/" + total + "...");
+      setTimeout(sendNext, 300);
+    }).catch(function() {
+      setStatus("Retry chunk " + (sent+1) + "...");
+      setTimeout(sendNext, 1000);
+    });
+  }
+
+  sendNext();
+};
+
+function showCam() {
+  document.getElementById("cam").style.display = "block";
+  document.getElementById("preview").style.display = "none";
+  document.getElementById("btnPhoto").style.display = "block";
+  document.getElementById("btnFlip").style.display = "block";
+  document.getElementById("btnSend").style.display = "none";
+  document.getElementById("btnRetry").style.display = "none";
+  document.getElementById("btnSend").disabled = false;
+  document.getElementById("btnRetry").disabled = false;
+  document.getElementById("progressFill").style.width = "0%";
+  dataUrl = null;
+}
+
+function setStatus(msg, cls) {
+  var el = document.getElementById("status");
+  el.textContent = msg;
+  el.className = cls || "";
+}
+</script>
+</body>
+</html>
